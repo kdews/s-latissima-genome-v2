@@ -43,7 +43,7 @@ Requires:
 if [[ $1 == "-h" ]] || [[ $1 == "--help" ]]; then
   show_help
   exit 0
-elif [[ "$#" -ne 1 ]]; then
+elif [[ "$#" -lt 1 ]]; then
   echo "Error: 1 positional argument required."
   echo
   show_help
