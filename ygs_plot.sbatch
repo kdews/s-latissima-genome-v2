@@ -3,7 +3,7 @@
 #SBATCH -o %x_logs/%x_%j.log
 #SBATCH --time=01:00:00
 #SBATCH --mem=15g
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=8
 
 # Script variables
 # Extract job name from script

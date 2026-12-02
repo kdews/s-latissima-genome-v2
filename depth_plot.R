@@ -6,6 +6,7 @@ suppressPackageStartupMessages(library(tidyverse))
 
 ## Script variables
 depth_cols <- c("Chr", "Start", "End", "Mean_Depth")
+min_long_bp <- 1e6 # cutoff length for chromosomes vs. contigs
 
 ## Input
 # Only take command line input if not running interactively
@@ -24,23 +25,18 @@ if (interactive()) {
   depth_out <- line_args[1]
   outdir <- line_args[2]
 }
+asm_file <- file.path(depth_out, "assembly_metadata.tsv") # assembly metadata
 mos_dir <- file.path(depth_out, "mosdepth") # mosdepth results dir
 samples_file <- file.path(depth_out, "samples.tsv") # samples table
 # Locate regions BED files
 regions_bed_files <- list.files(mos_dir, pattern = ".regions.bed.gz$",
                                 full.names = T)
 
-# fai_files <- list.files("assemblies", pattern = "\\.fai$", full.names = T)
-# fai_files <- grep("CHR", fai_files, invert = T, value = T)
-# idx <- read_tsv(fai_files, col_names = c("ID", "Length", NULL, NULL, NULL),
-#                 id = "Label", col_select = c("ID", "Length")) %>%
-#   mutate(Label = gsub(".fa.fai$", "", basename(Label))) %>%
-#   group_by(Label) %>%
-#   rownames_to_column(var = "ID_num")
-# write_tsv(idx, "all_ids.tsv")
+genome_base <- basename(depth_out) # parse genome name from results directory
+# Locate FASTA index file (.fai) for genome
+fai_file <- file.path("assemblies", paste0(genome_base, ".fa.fai"))
 
 ## Output
-genome_base <- basename(depth_out) # parse genome name from YGS results directory
 depth_all_plot_file <- paste0("depth_all_", genome_base, ".png")
 depth_cand_plot_file <- paste0("depth_candidate_", genome_base, ".png")
 depth_diff_all_plot_file <- paste0("depth_diff_all_", genome_base, ".png")
@@ -58,13 +54,21 @@ if (dir.exists(outdir)) {
 
 
 ## Analysis
-sample_df <- read_tsv(samples_file)
+asm_df <- read_tsv(asm_file) # assembly metadata
+if (asm_df$Sex == "U") {
+  
+} else if (asm_df$Sex == "V") {
+  
+} else if (asm_df$Sex == "UV") {
+  
+}
+sample_df <- read_tsv(samples_file) # sample sex information
+# Read depth results table
 depth_df <- read_tsv(regions_bed_files, col_names = depth_cols,
                        id = "Sample") %>%
   mutate(Sample = gsub(".regions.bed.gz$", "", basename(Sample)),
-         # Chr = gsub("Chr", "Chr ", Chr),
-         # Chr = gsub("Chr 0", "Chr ", Chr),
-         # n_Chr = as.integer(str_split_i(Chr, " ", 2)),
+         Chr = factor(Chr, levels = unique(Chr)),
+         n_Chr = as.integer(Chr),
          Midpoint = (Start + End) / 2,
          Window_Length = End - Start) %>%
   left_join(sample_df) %>%
@@ -74,27 +78,53 @@ depth_df <- read_tsv(regions_bed_files, col_names = depth_cols,
          Normalized_Depth = Mean_Depth / Sample_Genome_Mean,
          .by = Sample) %>%
   filter(sum(Normalized_Depth) > 0, .by = c(Chr))
+# Classify whole sequences before filtering any windows
+sequence_lengths <- depth_df %>%
+  summarize(Sequence_Length_bp = max(End), .by = Chr)
+if (!is.null(fai_file) && file.exists(fai_file)) {
+  message("Using FASTA index file: ", fai_file, "\n")
+  # Match original FASTA IDs exactly
+  fai <- read_tsv(fai_file, col_names = F, show_col_types = F) %>%
+    transmute(Chr = as.character(X1), Sequence_Length_bp = as.numeric(X2))
+  sequence_lengths <- sequence_lengths %>%
+    rename(Last_Window_End = Sequence_Length_bp) %>%
+    left_join(fai, by = "Chr")
+  if (anyNA(sequence_lengths$Sequence_Length_bp) ||
+      any(sequence_lengths$Sequence_Length_bp < sequence_lengths$Last_Window_End)) {
+    stop("FASTA index IDs/lengths do not match the windows.")
+  }
+  sequence_lengths <- select(sequence_lengths, -Last_Window_End)
+} else {
+  message("Using max(End) as sequence length, no assembly FASTA index found.",
+          "\n")
+}
+depth_df <- depth_df %>%
+  left_join(sequence_lengths, by = "Chr") %>%
+  mutate(Sequence_Class = if_else(Sequence_Length_bp > min_long_bp, "Long", "Short"))
+
 # Normalize per sex by genome-wide mean depth
 sex_df <- depth_df %>%
   summarize(Mean_Normalized_Depth = mean(Normalized_Depth, na.rm = T),
             SE_Normalized_Depth = sd(Normalized_Depth, na.rm = T) /
               sqrt(sum(!is.na(Normalized_Depth))),
             n = n_distinct(Sample),
-            .by = c(Sex, Chr, Start, End, Midpoint))
+            .by = c(Sex, n_Chr, Chr, Start, End, Midpoint,
+                    Sequence_Length_bp, Sequence_Class))
 # Calculate sex-based difference in depth per window
 bias_df <- sex_df %>%
   summarize(Male_Mean_Depth = mean(Mean_Normalized_Depth[Sex == "male"], na.rm = T),
     Female_Mean_Depth = mean(Mean_Normalized_Depth[Sex == "female"], na.rm = T),
     Sex_Biased_Difference = Female_Mean_Depth - Male_Mean_Depth,
     Log2_Sex_Ratio = log2((Female_Mean_Depth + 0.05) / (Male_Mean_Depth + 0.05)),
-    .by = c(Chr, Start, End, Midpoint)
+    .by = c(n_Chr, Chr, Start, End, Midpoint, Sequence_Length_bp,
+            Sequence_Class)
   )
 # Choose candidate sex chromosome(s)
 depth_cands <- bias_df %>%
   summarize(n = n(),
             total_bias = sum(Log2_Sex_Ratio),
             mean_bias = total_bias/n,
-            .by = Chr) %>%
+            .by = c(n_Chr, Chr)) %>%
   arrange(desc(mean_bias)) %>%
   filter(mean_bias == max(mean_bias))
 # Filter dataframes
@@ -112,16 +142,17 @@ if (length(depth_cands$Chr) == 1) {
 
 ## Plots
 # Plot normalized female and male mean read depth over windows
-p_depth_all <- ggplot(sex_df, aes(x = Midpoint, y = Mean_Normalized_Depth,
-                                     color = Sex)) +
+p_depth_all <- ggplot(sex_df,
+                      aes(x = Midpoint, y = Mean_Normalized_Depth,
+                          color = Sex)) +
   geom_line(linewidth = 0.3) +
   facet_wrap(vars(Chr), scale = "free_x") +
   scale_x_continuous(name = "Position (Mb)", labels = ~ .x * 1e-6) +
   scale_y_continuous(name = "Normalized mean depth per 100-kb window",
                      limits = c(0, 5))
 # Plot difference between female and male mean read depth over windows
-p_depth_diff_all <- ggplot(bias_df, aes(x = Midpoint,
-                                          y = Sex_Biased_Difference)) +
+p_depth_diff_all <- ggplot(bias_df,
+                           aes(x = Midpoint, y = Sex_Biased_Difference)) +
   geom_line(linewidth = 0.3) +
   facet_wrap(vars(Chr), scale = "free_x") +
   scale_x_continuous(name = "Position (Mb)", labels = ~ .x * 1e-6) +
@@ -130,7 +161,8 @@ p_depth_diff_all <- ggplot(bias_df, aes(x = Midpoint,
     width = 45),
     limits = c(-3, 3))
 # Plot log2 ratio between female and male mean read depth over windows
-p_log2ratio_all <- ggplot(bias_df, aes(x = Midpoint, y = Log2_Sex_Ratio,
+p_log2ratio_all <- ggplot(bias_df,
+                          aes(x = Midpoint, y = Log2_Sex_Ratio,
                           color = Log2_Sex_Ratio)) +
   geom_point(size = 0.3) +
   facet_wrap(vars(Chr), scale = "free_x") +
@@ -150,8 +182,9 @@ p_depth_cand <- ggplot(filt_sex_df, aes(x = Midpoint,
   scale_y_continuous(name = "Normalized mean depth per 100-kb window",
                      limits = c(0, 5))
 # Plot for candidate chr log2 ratio between female and male mean read depth over windows
-p_log2ratio_cand <- ggplot(filt_bias_df, aes(x = Midpoint, y = Log2_Sex_Ratio,
-                          color = Log2_Sex_Ratio)) +
+p_log2ratio_cand <- ggplot(filt_bias_df,
+                           aes(x = Midpoint, y = Log2_Sex_Ratio,
+                               color = Log2_Sex_Ratio)) +
   geom_point(size = 0.3) +
   facet_wrap(vars(Chr), scale = "free_x") +
   scale_x_continuous(name = "Position (Mb)", labels = ~ .x * 1e-6) +
