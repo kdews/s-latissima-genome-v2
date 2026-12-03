@@ -73,8 +73,8 @@ if (interactive()) {
   wd <- "/scratch2/kdeweese/corteva_genome"
   setwd(wd)
   # YGS results directory
-  # ygs_out <- "sdr_id_results/ygs_sdr_results/corteva_v2_ha/target_U"
-  ygs_out <- "sdr_id_results/ygs_sdr_results/skinny_kelp/target_V"
+  ygs_out <- "sdr_id_results/ygs_sdr_results/corteva_v2_ha/target_U"
+  # ygs_out <- "sdr_id_results/ygs_sdr_results/skinny_kelp/target_V"
   # Output directory
   outdir <- "s-latissima-genome-v2"
 } else {
