@@ -25,8 +25,7 @@ ygs_outdir="${ygs_job_name}_results" # output subdirectory
 # URL to YGS.pl from Carvalho and Clark (2013)
 ygs_url="https://genome.cshlp.org/content/genome/suppl/2013/09/24/gr.156034.113.DC1/YGS.txt"
 ygs_pl="YGS.pl" # local name of YGS script
-ygs_plot="ygs_plot.sbatch" # job script to plot YGS results
-depth_plot="depth_plot.sbatch" # job script to plot depths results
+sdr_plot="sdr_plot.sbatch" # job script to compare and plot YGS/depth results
 # Read depth SDR job variables
 depth_job_name="depth_sdr"
 depth_job="$depth_job_name.sbatch" # Slurm job submission script
@@ -123,13 +122,12 @@ Output:
   │       └── depth_filt.png                                      # plots of sample read depths
   └── $scripts_dir/
       └── figures/
-          ├── depth_all_<label>.png
-          ├── depth_candidate_<label>.png
-          ├── depth_diff_all_<label>.png
-          ├── depth_log2_all_<label>.png
-          ├── depth_log2_candidate_<label>.png
-          ├── ygs_all_<label>.png
-          └── ygs_candidate_<label>.png
+          ├── depth_all_<label>_target_<U|V>.pdf
+          ├── depth_log2_all_<label>_target_<U|V>.pdf
+          ├── ygs_all_<label>_target_<U|V>.pdf
+          ├── sdr_candidates_<label>_target_<U|V>.pdf
+          ├── depth_contigs_<label>_target_<U|V>.png
+          └── ygs_contigs_<label>_target_<U|V>.png
 
 Requires:
  - Python 3 (https://www.python.org)
@@ -202,7 +200,7 @@ ygs_pl="$(realpath -e "$scripts_dir/$ygs_pl")" || exit 1
 
 # Verify input and script dependencies
 [[ -r "$in_tsv" ]] || { echo "Cannot read metadata: $in_tsv" >&2; exit 1; }
-for script in "$prep_job" "$ygs_job" "$depth_job" "$ygs_plot" "$depth_plot"; do
+for script in "$prep_job" "$ygs_job" "$depth_job" "$sdr_plot" "sdr_plot.R"; do
   if [[ ! -r "$scripts_dir/$script" ]]; then
     echo "Missing script dependency: $scripts_dir/$script" >&2
     exit 1
@@ -356,15 +354,13 @@ while IFS=$'\t' read -r label genome sex n_samples depth_set female_set male_set
   )
   if (( max_sample_gib > 15 )); then
     # d_cmd=(-p largemem --mem=900g --time=4-0 "${d_cmd[@]}")
-    d_cmd=(-p onweek --mem=160g --time=4-0 "${d_cmd[@]}")
+    d_cmd=(-p oneweek --mem=160g --time=4-0 "${d_cmd[@]}")
   else
     d_cmd=(-p gpu "${d_cmd[@]}")
   fi
   if [[ "$dry_run" == true ]]; then
     print_sbatch "${d_cmd[@]}"
-    print_sbatch -p main -o "%x_logs/%x_${label}_%j.log" \
-      --dependency="afterok:DEPTH_$label" \
-      "$scripts_dir/$depth_plot" "$depth_out" "$scripts_dir"
+    d_id="DEPTH_$label"
   else
     index_missing=false
     for suffix in bwt.2bit.64 0123 amb ann pac; do
@@ -398,9 +394,6 @@ while IFS=$'\t' read -r label genome sex n_samples depth_set female_set male_set
     fi
     d_id="$(submit_job "${d_cmd[@]}")" || exit 1
     echo "Submitted batch job $d_id"
-    submit_job -p main -o "%x_logs/%x_${label}_%j.log" \
-      --dependency="afterok:$d_id" "$scripts_dir/$depth_plot" \
-      "$depth_out" "$scripts_dir" || exit 1
   fi
   targets=("$sex")
   [[ "$sex" != UV ]] || targets=(U V)
@@ -428,8 +421,8 @@ while IFS=$'\t' read -r label genome sex n_samples depth_set female_set male_set
         --dependency="afterok:${ygs_prep_ids[$ygs_set]}" \
         "$scripts_dir/$ygs_job" "$genome" "$target" "$scripts_dir"
       print_sbatch -p main -o "%x_logs/%x_${label}_${target}_%j.log" \
-        --dependency="afterok:YGS_${label}_$target" \
-        "$scripts_dir/$ygs_plot" "$ygs_out" "$scripts_dir"
+        --dependency="afterok:$d_id:YGS_${label}_$target" \
+        "$scripts_dir/$sdr_plot" "$ygs_out" "$depth_out" "$scripts_dir" "$genome.fai"
     else
       y_id="$(submit_job --parsable -p oneweek \
         -o "%x_logs/%x_${label}_${target}_%j.log" \
@@ -438,8 +431,8 @@ while IFS=$'\t' read -r label genome sex n_samples depth_set female_set male_set
         || exit 1
       echo "Submitted batch job $y_id"
       submit_job -p main -o "%x_logs/%x_${label}_${target}_%j.log" \
-        --dependency="afterok:$y_id" "$scripts_dir/$ygs_plot" \
-        "$ygs_out" "$scripts_dir" || exit 1
+        --dependency="afterok:$d_id:$y_id" "$scripts_dir/$sdr_plot" \
+        "$ygs_out" "$depth_out" "$scripts_dir" || exit 1
     fi
   done
   echo

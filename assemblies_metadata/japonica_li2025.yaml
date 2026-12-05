@@ -28,5 +28,7 @@ reads:
   analysis:
     platform: illumina
     method: sra
-    female: SRR12549470
-    male: SRR13212431
+    female:
+      - SRR12549470 # Guo et al. 2025
+      - SRR2043156 # Ye el al. 2015
+    male: SRR13212431 # Guo et al. 2025

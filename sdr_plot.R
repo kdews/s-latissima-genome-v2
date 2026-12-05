@@ -6,6 +6,7 @@ suppressPackageStartupMessages(library(tidyverse))
 if (packageVersion("dplyr") < "1.1.1") stop("dplyr >= 1.1.1 is required")
 if (!requireNamespace("DNAcopy", quietly = T)) stop("Install the Bioconductor package DNAcopy")
 
+
 ## Script variables
 min_long_bp <- 1e6 # cutoff length for Long vs. Short sequences
 min_evaluable_fraction <- 0.8 # usable depth coverage required when comparing unequal windows
@@ -15,6 +16,7 @@ segmentation_permutations <- 10000
 segmentation_seed <- 1 # reproducible CBS permutations
 max_candidates <- 5 # maximum number of scaffolds in the candidate PDF
 pseudocount <- 0.05
+
 
 ## Functions
 out_path <- function(outdir, prefix, out_base, ext = "png") {
@@ -217,7 +219,7 @@ save_plot_pages <- function(plot, filename, chr_ids = unique(plot$data$Chr),
   for (i in seq_along(chr_pages)) {
     page_df <- plot$data %>% filter(Chr %in% chr_pages[[i]]) %>%
       mutate(Chr = factor(Chr, levels = chr_pages[[i]]))
-    p_page <- (plot %+% page_df) +
+    p_page <- (plot + page_df) +
       facet_wrap(vars(Chr), scales = "free_x", ncol = ncol, nrow = nrow, drop = F) +
       labs(subtitle = paste("Page", i, "of", length(chr_pages)))
     print(p_page)
@@ -239,7 +241,7 @@ save_candidate_pages <- function(candidates, ygs_df, bias_df, sex_df,
     for (j in 1:3) {
       score_col <- c("YGS", "Log2_Sex_Ratio", "Mean_Normalized_Depth")[j]
       usable <- any(is.finite(datasets[[j]][[score_col]]))
-      p <- (plots[[j]] %+% datasets[[j]]) +
+      p <- (plots[[j]] + datasets[[j]]) +
         coord_cartesian(xlim = c(0, candidates$Sequence_Length_bp[i])) +
         labs(title = if (j == 1) title else NULL,
              subtitle = if (!usable) {
@@ -254,6 +256,7 @@ save_candidate_pages <- function(candidates, ygs_df, bias_df, sex_df,
   message("Saved: ", filename)
 }
 
+
 ## Input
 if (interactive()) {
   wd <- "/scratch2/kdeweese/corteva_genome"
@@ -265,21 +268,18 @@ if (interactive()) {
   ygs_out <- file.path("sdr_id_results/ygs_sdr_results", genome_base, target_str)
   depth_out <- file.path("sdr_id_results/depth_sdr_results", genome_base)
   outdir <- "s-latissima-genome-v2"
-  fai_file <- file.path("assemblies", paste0(genome_base, ".fa.fai"))
 } else {
   line_args <- commandArgs(trailingOnly = T)
   if (!(length(line_args) %in% 3:4)) {
-    stop("Usage: Rscript sdr_plot.R <YGS target directory> <depth directory> <output directory> [assembly.fai]")
+    stop("Usage: Rscript sdr_plot.R <ygs_out> <depth_out> <outdir>")
   }
   ygs_out <- sub("/+$", "", line_args[1])
   depth_out <- sub("/+$", "", line_args[2])
   outdir <- line_args[3]
   genome_base <- basename(depth_out)
   target_str <- basename(ygs_out)
-  fai_file <- if (length(line_args) == 4) line_args[4] else {
-    file.path("assemblies", paste0(genome_base, ".fa.fai"))
-  }
 }
+fai_file <- file.path("assemblies", paste0(genome_base, ".fa.fai"))
 if (!dir.exists(ygs_out) || !dir.exists(depth_out)) stop("Both results directories must exist")
 if (basename(dirname(ygs_out)) != genome_base) stop("YGS and depth assembly labels do not match")
 if (!target_str %in% c("target_U", "target_V")) stop("YGS directory must be target_U or target_V")
@@ -297,10 +297,11 @@ bias_label <- if (target_sex == "V") "Male / female" else "Female / male"
 bias_note <- paste0("Assembly sex: ", asm_sex, "; target: ", target_sex,
                     "; positive = ", bias_sex, " bias")
 out_base <- paste(genome_base, target_str, sep = "_")
-figures_dir <- file.path(outdir, "figures", "test")
+figures_dir <- file.path(outdir, "figures")
 tables_dir <- file.path("sdr_id_results", out_base)
 dir.create(figures_dir, showWarnings = F, recursive = T)
 dir.create(tables_dir, showWarnings = F, recursive = T)
+
 
 ## Read and normalize results
 ygs_df <- read_ygs(ygs_out)
@@ -347,8 +348,10 @@ bias_df <- sex_df %>%
 sex_df <- sex_df %>% mutate(Midpoint = (Start + End) / 2) %>%
   left_join(sequence_lengths, by = "Chr")
 
+
 ## Compare positions using overlap rather than equating window sizes
 comparison_windows <- compare_windows(ygs_df, bias_df, bias_sign)
+
 
 ## Detect sustained regions independently in each method
 set.seed(segmentation_seed)
@@ -430,6 +433,7 @@ sequence_summary <- sequence_summary %>%
   left_join(select(candidates, Chr, Candidate_Rank), by = "Chr") %>%
   mutate(Selected_For_Plot = Chr %in% selected$Chr)
 
+
 ## Tables use 0-based half-open coordinates throughout
 write_tsv(ygs_df, file.path(tables_dir, "ygs_windows.tsv"))
 write_tsv(bias_df, file.path(tables_dir, "depth_windows.tsv"))
@@ -439,6 +443,7 @@ write_tsv(candidates, file.path(tables_dir, "candidates.tsv"))
 write_tsv(regions, file.path(tables_dir, "candidate_regions.tsv"))
 write_tsv(segments, file.path(tables_dir, "segments.tsv"))
 write_tsv(settings, file.path(tables_dir, "selection_settings.tsv"))
+
 
 ## Plots
 cutoff_label <- paste0(format(min_long_bp * 1e-6, trim = T), " Mb")
