@@ -18,6 +18,7 @@ assembly:
     locator: "27569472"
     selector: null
   annotation_gff: Saccharina_japonica.fix.gff3
+  # annotation_gff: Saccharina_japonica.fix.pep
 reads:
   assembly:
     source:

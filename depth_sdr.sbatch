@@ -338,6 +338,7 @@ if [[ "$depth_complete" == true ]]; then # skip if final outputs exist
 else
   conda activate mosdepth
   mkdir -p "$depth_out/mosdepth"
+  # Can also use -i to select only opaired reads by bit FLAG
   set -x
   mosdepth --threads "$nthrd" --by 10000 --fast-mode --mapq 30 --no-per-base \
     "$mosdepth_prefix" "$indiv_bam" \

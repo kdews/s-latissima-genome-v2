@@ -138,7 +138,7 @@ Requires:
  - samtools v1.24 (https://www.htslib.org/)
  - mosdepth v0.3.14 (https://github.com/brentp/mosdepth)"
 }
-if [[ $1 == "-h" ]] || [[ $1 == "--help" ]]; then
+if [[ $1 == "-h" || $1 == "--help" ]]; then
   show_help
   exit 0
 fi

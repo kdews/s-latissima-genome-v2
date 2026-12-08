@@ -18,6 +18,7 @@ assembly:
     locator: /project2/noujdine_61/kdeweese/latissima/all_s_latissima_assemblies/lindell_v1/SlaSLCT1FG3_1_AssemblyScaffolds_Repeatmasked.fasta
     selector: null
   annotation_gff: /project2/noujdine_61/kdeweese/latissima/all_s_latissima_assemblies/lindell_v1/SlaSLCT1FG3_1_GeneCatalog_20210608.gff3
+  # annotation_prot: /project2/noujdine_61/kdeweese/latissima/all_s_latissima_assemblies/lindell_v1/SlaSLCT1FG3_1_FrozenGeneCatalog_20240409_proteins_2024-04-11.fasta
 reads:
   assembly:
     source:

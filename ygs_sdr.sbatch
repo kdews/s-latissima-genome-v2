@@ -90,7 +90,7 @@ Requires:
  - Perl v5.23.1 (https://www.perl.org/)
  - R v6+ (https://www.r-project.org)"
 }
-if [[ $1 == "-h" ]] || [[ $1 == "--help" ]]; then
+if [[ $1 == "-h" || $1 == "--help" ]]; then
   show_help
   exit 0
 elif [[ $# -lt 2 || $# -gt 4 ]]; then
@@ -172,20 +172,20 @@ if ! [[ -s "$ygs_out/$os_reads_file" && -s "$ygs_out/$ss_reads_file" ]]; then
 fi
 
 if [[ "$prepare_only" != true ]]; then
-echo "Step 1: Slice genome into windows for YGS (Barrera-Redondo et al. 2025, p. 2138)"
-# Load seqkit env
-conda activate seqkit
-seqkit --help > /dev/null 2>&1 || exit 1
-echo "seqkit $(seqkit --help | grep "^Version" || exit 1)"
-# Section genome FASTA into non-overlapping windows (default = 500kb)
-# --greedy = don't toss end sequences shorter than window size
-set -x
-seqkit sliding -j "$nthrd" -t dna --greedy -s "$window" -W "$window" \
-  -o "$ygs_out/$g_win_base.fasta.gz" "$genome" || exit 1
-{ set +x; } 2>/dev/null
-check_output "$ygs_out/$g_win_base.fasta.gz"
-conda deactivate
-echo; echo
+  echo "Step 1: Slice genome into windows for YGS (Barrera-Redondo et al. 2025, p. 2138)"
+  # Load seqkit env
+  conda activate seqkit
+  seqkit --help > /dev/null 2>&1 || exit 1
+  echo "seqkit $(seqkit --help | grep "^Version" || exit 1)"
+  # Section genome FASTA into non-overlapping windows (default = 500kb)
+  # --greedy = don't toss end sequences shorter than window size
+  set -x
+  seqkit sliding -j "$nthrd" -t dna --greedy -s "$window" -W "$window" \
+    -o "$ygs_out/$g_win_base.fasta.gz" "$genome" || exit 1
+  { set +x; } 2>/dev/null
+  check_output "$ygs_out/$g_win_base.fasta.gz"
+  conda deactivate
+  echo; echo
 fi
 
 echo "Step 2: YGS method from Carvalho and Clark (2013) supplement"

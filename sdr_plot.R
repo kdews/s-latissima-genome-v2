@@ -15,7 +15,7 @@ segmentation_alpha <- 0.01 # sensitivity of CBS change-point detection, not an e
 segmentation_permutations <- 10000
 segmentation_seed <- 1 # reproducible CBS permutations
 max_candidates <- 5 # maximum number of scaffolds in the candidate PDF
-pseudocount <- 0.05
+pseudocount <- 0.01 # default pseudocount
 
 
 ## Functions
@@ -79,12 +79,13 @@ read_depth <- function(depth_out) {
   grids <- df %>% count(Chr, Start, End)
   if (any(grids$n != n_distinct(df$Sample))) stop("All depth samples must have the same window grid")
   df <- df %>% mutate(Window_Length = End - Start,
-                      Sample_Genome_Mean = weighted.mean(Mean_Depth, Window_Length),
+                      # Sample_Genome_Mean = weighted.mean(Mean_Depth, Window_Length),
+                      Sample_Genome_Mean = median(Mean_Depth),
                       .by = Sample)
   if (any(df$Sample_Genome_Mean <= 0)) stop("A sample has zero genome-wide depth")
   df %>% mutate(Normalized_Depth = Mean_Depth / Sample_Genome_Mean)
 }
-compare_windows <- function(ygs_df, bias_df, bias_sign) {
+compare_windows <- function(ygs_df, bias_df, bias_sign, pseudocount) {
   overlaps <- ygs_df %>% select(Chr, Start, End) %>%
     inner_join(bias_df %>% select(Chr, Start, End, Female_Mean_Depth, Male_Mean_Depth),
                by = join_by(Chr, x$Start < y$End, x$End > y$Start),
@@ -263,7 +264,7 @@ if (interactive()) {
   setwd(wd)
   # genome_base <- "skinny_kelp"
   # target_str <- "target_V"
-  genome_base <- "roscoff_v2"
+  genome_base <- "corteva_v2_final"
   target_str <- "target_U"
   ygs_out <- file.path("sdr_id_results/ygs_sdr_results", genome_base, target_str)
   depth_out <- file.path("sdr_id_results/depth_sdr_results", genome_base)
@@ -306,6 +307,13 @@ dir.create(tables_dir, showWarnings = F, recursive = T)
 ## Read and normalize results
 ygs_df <- read_ygs(ygs_out)
 depth_df <- read_depth(depth_out)
+pseudocount <- depth_df %>%
+  filter(Normalized_Depth > 0) %>%
+  arrange(Normalized_Depth) %>%
+  slice(1) %>%
+  # Default pseudocount if high
+  mutate(ps = min(Normalized_Depth * 0.5, pseudocount)) %>%
+  pull(ps)
 # Retain sequence IDs present in either method, including Short sequences
 sequence_lengths <- bind_rows(select(ygs_df, Chr, End), select(depth_df, Chr, End)) %>%
   summarize(Last_Window_End = max(End), .by = Chr)
@@ -340,7 +348,8 @@ bias_df <- sex_df %>%
   summarize(Female_Mean_Depth = mean(Mean_Normalized_Depth[Sex == "female"]),
             Male_Mean_Depth = mean(Mean_Normalized_Depth[Sex == "male"]),
             .by = c(Chr, Start, End)) %>%
-  mutate(Log2_Sex_Ratio = if_else(Female_Mean_Depth + Male_Mean_Depth > 0,
+  # mutate(Log2_Sex_Ratio = if_else(Female_Mean_Depth + Male_Mean_Depth > 0,
+  mutate(Log2_Sex_Ratio = if_else(Female_Mean_Depth + Male_Mean_Depth >= 0.2,
                                   bias_sign * log2((Female_Mean_Depth + pseudocount) /
                                                      (Male_Mean_Depth + pseudocount)), NA_real_),
          Midpoint = (Start + End) / 2) %>%
@@ -350,7 +359,7 @@ sex_df <- sex_df %>% mutate(Midpoint = (Start + End) / 2) %>%
 
 
 ## Compare positions using overlap rather than equating window sizes
-comparison_windows <- compare_windows(ygs_df, bias_df, bias_sign)
+comparison_windows <- compare_windows(ygs_df, bias_df, bias_sign, pseudocount)
 
 
 ## Detect sustained regions independently in each method
@@ -467,7 +476,8 @@ p_log2ratio <- ggplot(bias_df, aes(x = Midpoint, y = Log2_Sex_Ratio, color = Log
                         high = "red", mid = "black", low = "blue", limits = ratio_limits) +
   labs(caption = bias_note) + theme_bw()
 p_depth <- ggplot(sex_df, aes(x = Midpoint, y = Mean_Normalized_Depth, color = Sex)) +
-  geom_line(linewidth = 0.3, na.rm = T) +
+  # geom_line(linewidth = 0.3, na.rm = T) +
+  geom_point(na.rm = T) +
   scale_x_continuous(name = "Position (Mb)", labels = ~ .x * 1e-6) +
   scale_y_continuous(name = "Normalized mean read depth", limits = c(0, 5)) +
   scale_color_manual(values = c(female = "#F8766D", male = "#00BFC4"), drop = F) +

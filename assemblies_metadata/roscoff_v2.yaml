@@ -18,6 +18,7 @@ assembly:
     locator: https://phaeoexplorer.sb-roscoff.fr/download/Saccharina-latissima-v2.tar.gz
     selector: Saccharina-latissima_FEMALE-v2.fa
   annotation_gff: Saccharina-latissima_FEMALE-v2.2.gff
+  # annotation_prot: Saccharina-latissima_FEMALE-v2.2_proteins.fa
 reads:
   assembly:
     source:
