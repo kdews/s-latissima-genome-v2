@@ -15,7 +15,12 @@ segmentation_alpha <- 0.01 # sensitivity of CBS change-point detection, not an e
 segmentation_permutations <- 10000
 segmentation_seed <- 1 # reproducible CBS permutations
 max_candidates <- 5 # maximum number of scaffolds in the candidate PDF
-pseudocount <- 0.01 # default pseudocount
+pseudocount <- 0.05 # default pseudocount
+shade_min_log2_shift <- 1 # depth shading: minimum segment median above background (1 = two-fold)
+shade_min_ygs_shift <- 8 # YGS shading: minimum percentage points above background
+shade_max_gap_bp <- 1e6 # merge elevated segments separated by no more than this much scored sequence
+shade_min_bp <- 1e6 # minimum shaded length (half the sequence length if shorter)
+shade_min_fraction <- 0.5 # minimum fraction of scored sequence in a box that is in elevated segments
 
 
 ## Functions
@@ -80,10 +85,10 @@ read_depth <- function(depth_out) {
   if (any(grids$n != n_distinct(df$Sample))) stop("All depth samples must have the same window grid")
   df <- df %>% mutate(Window_Length = End - Start,
                       # Sample_Genome_Mean = weighted.mean(Mean_Depth, Window_Length),
-                      Sample_Genome_Mean = median(Mean_Depth),
+                      Sample_Genome_Median = weighted_median(Mean_Depth, Window_Length),
                       .by = Sample)
-  if (any(df$Sample_Genome_Mean <= 0)) stop("A sample has zero genome-wide depth")
-  df %>% mutate(Normalized_Depth = Mean_Depth / Sample_Genome_Mean)
+  if (any(df$Sample_Genome_Median <= 0)) stop("A sample has zero genome-wide depth")
+  df %>% mutate(Normalized_Depth = Mean_Depth / Sample_Genome_Median)
 }
 compare_windows <- function(ygs_df, bias_df, bias_sign, pseudocount) {
   overlaps <- ygs_df %>% select(Chr, Start, End) %>%
@@ -211,6 +216,38 @@ score_regions <- function(df, method) {
            is.finite(Shift_Score), Median_Shift > 0)
   list(regions = regions, segments = segments, settings = settings)
 }
+# Display only: keep clearly elevated segments and merge nearby ones into broad boxes
+# Unscored stretches are bridged: only scored windows count toward gaps and fractions
+shade_regions <- function(segment_df, scored_df, min_shift, sequence_lengths) {
+  scored_bp <- function(chr, from, to) {
+    inside <- scored_df$Chr == chr & scored_df$Start >= from & scored_df$End <= to
+    sum(scored_df$End[inside] - scored_df$Start[inside])
+  }
+  segment_df %>%
+    filter(Median_Shift >= min_shift) %>%
+    arrange(Chr, Start) %>%
+    mutate(Previous_End = lag(cummax(End)), .by = Chr) %>%
+    mutate(Gap_bp = purrr::pmap_dbl(list(Chr, Previous_End, Start), function(chr, from, to) {
+      if (is.na(from)) Inf else scored_bp(chr, from, to)
+    })) %>%
+    mutate(Group = cumsum(Gap_bp > shade_max_gap_bp), .by = Chr) %>%
+    summarize(Elevated_bp = sum(End - Start), Start = min(Start), End = max(End),
+              .by = c(Chr, Group)) %>%
+    mutate(Scored_bp = purrr::pmap_dbl(list(Chr, Start, End), scored_bp)) %>%
+    left_join(sequence_lengths, by = "Chr") %>%
+    filter(End - Start >= pmin(shade_min_bp, 0.5 * Sequence_Length_bp),
+           Elevated_bp / Scored_bp >= shade_min_fraction)
+}
+# Restrict region annotations to the chromosomes in the current plot/page.
+sdr_region_layer <- function(region_df) {
+  force(region_df)
+  geom_rect(
+    data = function(df) semi_join(region_df, distinct(df, Chr), by = "Chr"),
+    aes(xmin = Start, xmax = End, ymin = -Inf, ymax = Inf),
+    inherit.aes = F, fill = "grey70", color = NA, alpha = 0.3,
+    show.legend = F
+  )
+}
 save_plot_pages <- function(plot, filename, chr_ids = unique(plot$data$Chr),
                             width = 11, height = 10, ncol = 4, nrow = 5) {
   if (length(chr_ids) == 0) return(invisible(NULL))
@@ -228,19 +265,20 @@ save_plot_pages <- function(plot, filename, chr_ids = unique(plot$data$Chr),
   message("Saved: ", filename)
 }
 save_candidate_pages <- function(candidates, ygs_df, bias_df, sex_df,
-                                 ygs_plot, depth_plot, normalized_plot, filename) {
+                                 ygs_plot, depth_plot, index_plot, normalized_plot, filename) {
   if (nrow(candidates) == 0) return(invisible(NULL))
-  pdf(filename, width = 11, height = 10, onefile = T)
+  pdf(filename, width = 11, height = 13, onefile = T)
   on.exit(dev.off())
   for (i in seq_len(nrow(candidates))) {
     chr <- candidates$Chr[i]
     title <- paste(chr, candidates$Evidence[i], sep = " | ")
-    datasets <- list(filter(ygs_df, Chr == chr), filter(bias_df, Chr == chr), filter(sex_df, Chr == chr))
-    plots <- list(ygs_plot, depth_plot, normalized_plot)
+    datasets <- list(filter(ygs_df, Chr == chr), filter(bias_df, Chr == chr), filter(bias_df, Chr == chr),
+                     filter(sex_df, Chr == chr))
+    plots <- list(ygs_plot, depth_plot, index_plot, normalized_plot)
     grid::grid.newpage()
-    grid::pushViewport(grid::viewport(layout = grid::grid.layout(3, 1)))
-    for (j in 1:3) {
-      score_col <- c("YGS", "Log2_Sex_Ratio", "Mean_Normalized_Depth")[j]
+    grid::pushViewport(grid::viewport(layout = grid::grid.layout(4, 1)))
+    for (j in 1:4) {
+      score_col <- c("YGS", "Log2_Sex_Ratio", "Sex_Bias_Index", "Mean_Normalized_Depth")[j]
       usable <- any(is.finite(datasets[[j]][[score_col]]))
       p <- (plots[[j]] + datasets[[j]]) +
         coord_cartesian(xlim = c(0, candidates$Sequence_Length_bp[i])) +
@@ -262,10 +300,10 @@ save_candidate_pages <- function(candidates, ygs_df, bias_df, sex_df,
 if (interactive()) {
   wd <- "/scratch2/kdeweese/corteva_genome"
   setwd(wd)
-  # genome_base <- "skinny_kelp"
-  # target_str <- "target_V"
-  genome_base <- "corteva_v2_final"
-  target_str <- "target_U"
+  genome_base <- "skinny_kelp"
+  target_str <- "target_V"
+  # genome_base <- "corteva_v2_final"
+  # target_str <- "target_U"
   ygs_out <- file.path("sdr_id_results/ygs_sdr_results", genome_base, target_str)
   depth_out <- file.path("sdr_id_results/depth_sdr_results", genome_base)
   outdir <- "s-latissima-genome-v2"
@@ -298,7 +336,7 @@ bias_label <- if (target_sex == "V") "Male / female" else "Female / male"
 bias_note <- paste0("Assembly sex: ", asm_sex, "; target: ", target_sex,
                     "; positive = ", bias_sex, " bias")
 out_base <- paste(genome_base, target_str, sep = "_")
-figures_dir <- file.path(outdir, "figures")
+figures_dir <- file.path(outdir, "figures", "sdr_plots")
 tables_dir <- file.path("sdr_id_results", out_base)
 dir.create(figures_dir, showWarnings = F, recursive = T)
 dir.create(tables_dir, showWarnings = F, recursive = T)
@@ -307,13 +345,6 @@ dir.create(tables_dir, showWarnings = F, recursive = T)
 ## Read and normalize results
 ygs_df <- read_ygs(ygs_out)
 depth_df <- read_depth(depth_out)
-pseudocount <- depth_df %>%
-  filter(Normalized_Depth > 0) %>%
-  arrange(Normalized_Depth) %>%
-  slice(1) %>%
-  # Default pseudocount if high
-  mutate(ps = min(Normalized_Depth * 0.5, pseudocount)) %>%
-  pull(ps)
 # Retain sequence IDs present in either method, including Short sequences
 sequence_lengths <- bind_rows(select(ygs_df, Chr, End), select(depth_df, Chr, End)) %>%
   summarize(Last_Window_End = max(End), .by = Chr)
@@ -352,6 +383,10 @@ bias_df <- sex_df %>%
   mutate(Log2_Sex_Ratio = if_else(Female_Mean_Depth + Male_Mean_Depth >= 0.2,
                                   bias_sign * log2((Female_Mean_Depth + pseudocount) /
                                                      (Male_Mean_Depth + pseudocount)), NA_real_),
+         # Bounded from -1 to 1 without a pseudocount; same sign and depth filter as the log2 ratio
+         Sex_Bias_Index = if_else(Female_Mean_Depth + Male_Mean_Depth >= 0.2,
+                                  bias_sign * (Female_Mean_Depth - Male_Mean_Depth) /
+                                    (Female_Mean_Depth + Male_Mean_Depth), NA_real_),
          Midpoint = (Start + End) / 2) %>%
   left_join(sequence_lengths, by = "Chr")
 sex_df <- sex_df %>% mutate(Midpoint = (Start + End) / 2) %>%
@@ -459,7 +494,13 @@ cutoff_label <- paste0(format(min_long_bp * 1e-6, trim = T), " Mb")
 all_title <- paste0("Long sequences (> ", cutoff_label, ")")
 ratio_limit <- max(1, abs(bias_df$Log2_Sex_Ratio[is.finite(bias_df$Log2_Sex_Ratio)]))
 ratio_limits <- c(-ratio_limit, ratio_limit)
+# All segments are used so that short pieces between unscored windows are not lost
+ygs_shade <- shade_regions(ygs_scan$segments, filter(ygs_df, is.finite(YGS)),
+                           shade_min_ygs_shift, sequence_lengths)
+depth_shade <- shade_regions(depth_scan$segments, filter(bias_df, is.finite(Log2_Sex_Ratio)),
+                             shade_min_log2_shift, sequence_lengths)
 p_ygs <- ggplot(ygs_df, aes(x = Start, y = YGS, color = YGS)) +
+  sdr_region_layer(ygs_shade) +
   geom_segment(aes(xend = End, yend = YGS), linewidth = 1, na.rm = T) +
   geom_hline(yintercept = ygs_scan$settings$Background, color = "grey60", na.rm = T) +
   scale_x_continuous(name = "Position (Mb)", labels = ~ .x * 1e-6) +
@@ -467,6 +508,7 @@ p_ygs <- ggplot(ygs_df, aes(x = Start, y = YGS, color = YGS)) +
   scale_color_gradient(low = "black", high = "red", limits = c(0, 100), name = "%") +
   theme_bw()
 p_log2ratio <- ggplot(bias_df, aes(x = Midpoint, y = Log2_Sex_Ratio, color = Log2_Sex_Ratio)) +
+  sdr_region_layer(depth_shade) +
   geom_hline(yintercept = depth_scan$settings$Background, color = "grey60", na.rm = T) +
   geom_point(size = 0.3, na.rm = T) +
   scale_x_continuous(name = "Position (Mb)", labels = ~ .x * 1e-6) +
@@ -475,29 +517,43 @@ p_log2ratio <- ggplot(bias_df, aes(x = Midpoint, y = Log2_Sex_Ratio, color = Log
   scale_color_gradient2(name = str_wrap(paste(bias_sex, "log2 ratio"), 10),
                         high = "red", mid = "black", low = "blue", limits = ratio_limits) +
   labs(caption = bias_note) + theme_bw()
+index_formula <- if (target_sex == "V") "(male - female)" else "(female - male)"
+p_bias_index <- ggplot(bias_df, aes(x = Midpoint, y = Sex_Bias_Index, color = Sex_Bias_Index)) +
+  sdr_region_layer(depth_shade) +
+  geom_hline(yintercept = 0, color = "grey60") +
+  geom_point(size = 0.3, na.rm = T) +
+  scale_x_continuous(name = "Position (Mb)", labels = ~ .x * 1e-6) +
+  scale_y_continuous(name = str_wrap(paste0("Sex bias index ", index_formula, " / (female + male)"), 35),
+                     limits = c(-1, 1)) +
+  scale_color_gradient2(name = str_wrap(paste(bias_sex, "bias index"), 10),
+                        high = "red", mid = "black", low = "blue", limits = c(-1, 1)) +
+  labs(caption = bias_note) + theme_bw()
 p_depth <- ggplot(sex_df, aes(x = Midpoint, y = Mean_Normalized_Depth, color = Sex)) +
+  sdr_region_layer(depth_shade) +
   # geom_line(linewidth = 0.3, na.rm = T) +
-  geom_point(na.rm = T) +
+  geom_point(size = 0.3, na.rm = T) +
   scale_x_continuous(name = "Position (Mb)", labels = ~ .x * 1e-6) +
   scale_y_continuous(name = "Normalized mean read depth", limits = c(0, 5)) +
   scale_color_manual(values = c(female = "#F8766D", male = "#00BFC4"), drop = F) +
   labs(caption = bias_note) + theme_bw()
 long_ids <- sequence_lengths %>% filter(Sequence_Class == "Long") %>% pull(Chr)
-# The same IDs occupy the same page and facet positions in all three PDFs
-for (prefix in c("ygs_all", "depth_all", "depth_log2_all")) {
+# The same IDs occupy the same page and facet positions in all four PDFs
+for (prefix in c("ygs_all", "depth_all", "depth_log2_all", "depth_bias_index_all")) {
   p <- switch(prefix, ygs_all = p_ygs, depth_all = p_depth,
-              depth_log2_all = p_log2ratio)
+              depth_log2_all = p_log2ratio, depth_bias_index_all = p_bias_index)
   save_plot_pages(p + labs(title = all_title), out_path(figures_dir, prefix, out_base, "pdf"),
                   chr_ids = long_ids)
 }
-save_candidate_pages(selected, ygs_df, bias_df, sex_df, p_ygs, p_log2ratio, p_depth,
+save_candidate_pages(selected, ygs_df, bias_df, sex_df, p_ygs, p_log2ratio, p_bias_index, p_depth,
                      out_path(figures_dir, "sdr_candidates", out_base, "pdf"))
 # Review all Short sequences independently of candidate status
 short_ygs <- sequence_summary %>% filter(Sequence_Class == "Short", is.finite(YGS_Pooled))
 if (nrow(short_ygs) > 0) {
   p_contigs <- ggplot(short_ygs, aes(x = Sequence_Length_bp*1e-3, y = YGS_Pooled,
                                      size = Validated_kmers, color = YGS_Pooled)) +
-    geom_point(alpha = 0.7) +
+    geom_point(aes(shape = YGS_Candidate), alpha = 0.7) +
+    scale_shape_manual(name = "Candidate", values = c(`FALSE` = 16, `TRUE` = 17),
+                       labels = c(`FALSE` = "No", `TRUE` = "Yes")) +
     scale_x_log10(name = "Sequence length (kb) log scale", labels = scales::label_comma()) +
     scale_y_continuous(name = "Pooled validated single-copy unmatched k-mers (%)", limits = c(0, 100)) +
     scale_size_area(max_size = 7, name = "Validated single-copy k-mers") +
@@ -509,7 +565,9 @@ short_depth <- sequence_summary %>% filter(Sequence_Class == "Short", is.finite(
 if (nrow(short_depth) > 0) {
   p_depth_contigs <- ggplot(short_depth, aes(x = Sequence_Length_bp*1e-3, y = Depth_Pooled_Bias,
                                              color = Depth_Pooled_Bias)) +
-    geom_point(alpha = 0.7) +
+    geom_point(aes(shape = Depth_Candidate), alpha = 0.7) +
+    scale_shape_manual(name = "Candidate", values = c(`FALSE` = 16, `TRUE` = 17),
+                       labels = c(`FALSE` = "No", `TRUE` = "Yes")) +
     scale_x_log10(name = "Sequence length (kb) log scale", labels = scales::label_comma()) +
     scale_y_continuous(name = paste0("log2(", bias_label, ") pooled normalized depth"), limits = ratio_limits) +
     scale_color_gradient2(high = "red", mid = "black", low = "blue", limits = ratio_limits,

@@ -37,7 +37,7 @@ Output:
       └── /
 
 Requires: 
- - OrthoFinder (https://github.com/davidemms/OrthoFinder)"
+ - OrthoFinder (https://github.com/OrthoFinder/OrthoFinder)"
 }
 if [[ "$1" = "-h" || "$1" = "--help" ]]
 then

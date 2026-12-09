@@ -234,11 +234,64 @@ print_sbatch () {
   printf '\n'
 }
 
-# Prints (to sdterr) and submits Slurm batch job, checks allocation limits first
+# Keep afterok dependencies only while prerequisites are unfinished.
+# Query the queue first: for arrays, %F identifies the parent for every task.
+# Once the entire job leaves the queue, require successful accounting records.
+resolve_afterok () {
+  local ids="$1" queued records job record_id state exit_code extra seen unfinished
+  local -a job_ids remaining=()
+  queued=$(squeue -h -r --me -o '%F') || return 1
+  IFS=: read -r -a job_ids <<< "$ids"
+  for job in "${job_ids[@]}"; do
+    if [[ ! "$job" =~ ^[0-9]+$ ]]; then
+      echo "Cannot check dependency job ID: $job" >&2
+      return 1
+    fi
+    if [[ $'\n'"$queued"$'\n' == *$'\n'"$job"$'\n'* ]]; then
+      remaining+=("$job")
+      continue
+    fi
+    records=$(sacct -X -n -P --array -j "$job" \
+      --format=JobIDRaw,State%40,ExitCode) || return 1
+    seen=false
+    unfinished=false
+    while IFS='|' read -r record_id state exit_code extra; do
+      [[ -n "$record_id" ]] || continue
+      seen=true
+      case "$state" in
+        COMPLETED)
+          if [[ "$exit_code" != 0:0 ]]; then
+            echo "Dependency $job ($record_id) exited with $exit_code; stopping." >&2
+            return 1
+          fi
+          ;;
+        PENDING|RUNNING|CONFIGURING|COMPLETING|SUSPENDED|RESIZING|REQUEUED|REQUEUE_FED|REQUEUE_HOLD|SIGNALING|STAGE_OUT)
+          unfinished=true ;;
+        *)
+          echo "Dependency $job ($record_id) has state '$state' ($exit_code); stopping." >&2
+          return 1
+          ;;
+      esac
+    done <<< "$records"
+    if [[ "$seen" != true ]]; then
+      echo "Cannot verify dependency $job: no accounting records; stopping." >&2
+      return 1
+    fi
+    if [[ "$unfinished" == true ]]; then
+      remaining+=("$job")
+    else
+      echo "Dependency $job completed successfully; omitting afterok requirement." >&2
+    fi
+  done
+  (IFS=:; printf '%s' "${remaining[*]}")
+}
+
+# Prints (to stderr) and submits Slurm batch job, checks allocation limits first
 submit_job () {
   local partition="" array="" limit tasks queued n_jobs
-  local output err_file status i
-  local -a args=("$@")
+  local output err_file status i arg dependency signature previous_signature=""
+  local dependency_retry=false
+  local -a args=("$@") submit_args
 
   # Read submission options without modifying the original arguments.
   for ((i = 0; i < ${#args[@]}; i++)); do
@@ -300,10 +353,32 @@ submit_job () {
       continue
     fi
 
-    printf '%q ' sbatch "$@" >&2
+    # Rebuild after every capacity wait; cached job IDs may now be completed.
+    submit_args=()
+    for arg in "${args[@]}"; do
+      if [[ "$arg" == --dependency=afterok:* ]]; then
+        if ! dependency=$(resolve_afterok "${arg#--dependency=afterok:}"); then
+          rm -f "$err_file"
+          return 1
+        fi
+        [[ -z "$dependency" ]] || submit_args+=("--dependency=afterok:$dependency")
+      else
+        submit_args+=("$arg")
+      fi
+    done
+    printf -v signature '%q ' "${submit_args[@]}"
+    # Retry a dependency rejection only if rechecking actually removed a job.
+    if [[ "$dependency_retry" == true && "$signature" == "$previous_signature" ]]; then
+      echo "Dependency rejection remains unresolved; stopping." >&2
+      rm -f "$err_file"
+      return "$status"
+    fi
+    previous_signature="$signature"
+    dependency_retry=false
+    printf '%q ' sbatch "${submit_args[@]}" >&2
     printf '\n' >&2
 
-    if output=$(sbatch "$@" 2>"$err_file"); then
+    if output=$(sbatch "${submit_args[@]}" 2>"$err_file"); then
       cat "$err_file" >&2
       rm -f "$err_file"
       printf '%s\n' "$output"
@@ -314,7 +389,14 @@ submit_job () {
 
     cat "$err_file" >&2
 
-    # Retry only submission-limit errors
+    # A prerequisite can finish between the status check and sbatch.
+    if grep -qF 'Job dependency problem' "$err_file"; then
+      echo "Rechecking prerequisites after dependency rejection..." >&2
+      dependency_retry=true
+      continue
+    fi
+
+    # Retry submission-limit errors after waiting.
     if ! grep -qF 'QOSMaxSubmitJobPerUserLimit' "$err_file"; then
       rm -f "$err_file"
       return "$status"

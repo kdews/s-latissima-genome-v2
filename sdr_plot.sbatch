@@ -2,7 +2,7 @@
 #SBATCH -J sdr_plot
 #SBATCH -o %x_logs/%x_%j.log
 #SBATCH --time=01:00:00
-#SBATCH --mem=10g
+#SBATCH --mem=5g
 #SBATCH --cpus-per-task=8
 
 # Script variables

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare SDR sample manifests and YGS read lists from genome metadata.
+"""Prepare SDR sample manifests and YGS paired manifests from genome metadata.
 
 Run from the analysis directory containing assemblies/ and read_lists/.
 Called by sdr_id.sbatch before any jobs are submitted.
@@ -161,13 +161,14 @@ def prepare(metadata, out, ygs_outdir, depth_outdir, plan_filename="sdr_plan.tsv
             ygs.mkdir(parents=True, exist_ok=True)
             same = 'female' if target == 'U' else 'male'
             opposite = 'male' if target == 'U' else 'female'
-            for filename, read_sex in [('ss.txt', same), ('os.txt', opposite)]:
-                # Do not silently reuse cached k-mers for changed lists
-                dest = ygs / filename
-                content = '\n'.join(lists[read_sex]) + '\n'
-                if dest.exists() and dest.read_text() != content and any(ygs.glob('*.jf')):
-                    fail(f'{ygs}: read list changed; move the previous direction directory before rerunning')
-                dest.write_text(content)
+            for reads_type, read_sex in [('ss', same), ('os', opposite)]:
+                # Keep YGS preparation independent of the depth output directory.
+                with (ygs / f'{reads_type}.read_pairs.tsv').open('w') as fh:
+                    writer = csv.writer(fh, delimiter='\t', lineterminator='\n')
+                    writer.writerow(['Sample', 'Sex', 'Library', 'Pair_ID', 'R1', 'R2', 'Model'])
+                    writer.writerows(pair for pair in pairs if pair[1] == read_sex)
+                # Remove obsolete flat lists from earlier runs.
+                (ygs / f'{reads_type}.txt').unlink(missing_ok=True)
             (ygs / 'assembly_metadata.tsv').write_text((depth / 'assembly_metadata.tsv').read_text())
         # Group equivalent read sets independently of assembly and list order
         depth_set = read_key('depth', sorted(lists['female'] + lists['male']))

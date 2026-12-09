@@ -24,9 +24,7 @@ main_outdir="sdr_id_results" # main output directory
 ygs_outdir="$main_outdir/${job_name}_results" # job type output directory
 window=500000 # window size = 500 kb
 win_str="$((window / 1000))kb" # get string from window size
-k=15 # k-mer size = 15
-os_reads_file="os.txt" # list of paths to opposite sex reads
-ss_reads_file="ss.txt" # list of paths to same sex reads
+k=17 # k-mer size
 
 # Function to check output file exists before next step
 check_output () {
@@ -57,8 +55,11 @@ Input:
                           - V (male-specific)
                           - UV run separately with each target
   scripts_dir           # optional: scripts directory (default: s-latissima-genome-v2)
-  --prepare-only        # prepare counts/traces, then exit (after scripts_dir)
+  --prepare-only        # trim reads and prepare counts/traces, then exit (after scripts_dir)
 
+Paired manifests os.read_pairs.tsv and ss.read_pairs.tsv are required in the
+YGS output directory (written by sdr_prepare.py).
+Trimmed pairs share $main_outdir/prepared/trimmed/ and its locks with depth jobs.
 Counts/traces are shared in $main_outdir/prepared/ygs/ and linked here.
 Missing preparation is generated at runtime; os/ss frequency filters stay distinct.
 
@@ -70,20 +71,22 @@ Output:
   ├── ${win_str}_windows.gen_rep.gz                     # YGS bit-array of genomic repeat ${k}-mers
   ├── ${win_str}_windows_os_k${k}_ss_k${k}.final_result # speaks for itself
   ├── os_table.tsv                                      # table of sample IDs and metadata (os)
-  ├── os.txt                                            # list of read file paths (os)
+  ├── os.read_pairs.tsv                                 # raw read pairs and sequencing models (os)
+  ├── os.trimmed.txt                                    # trimmed read paths used by Jellyfish (os)
   ├── os_k$k.fasta.gz                                   # ${k}-mers extracted into FASTA (os)
   ├── os_k$k.jf                                         # ${k}-mer Jellyfish binary hash (os)
   ├── os_k$k.trace.gz                                   # YGS ${k}-mer bit-array (ss)
   ├── os_k$k.trace_result                               # log for YGS trace mode (os)
   ├── ss_table.tsv                                      # table of sample IDs and metadata (ss)
-  ├── ss.txt                                            # list of same sex read file paths (ss)
+  ├── ss.read_pairs.tsv                                 # raw read pairs and sequencing models (ss)
+  ├── ss.trimmed.txt                                    # trimmed read paths used by Jellyfish (ss)
   ├── ss_k$k.fasta.gz                                   # ${k}-mers extracted into FASTA (ss)
   ├── ss_k$k.jf                                         # ${k}-mer Jellyfish binary hash (ss)
   ├── ss_k$k.trace.gz                                   # YGS ${k}-mer bit-array (ss)
   └── ss_k$k.trace_result                               # log for YGS trace mode (ss)
 
 Requires:
- - Python 3, flock, and sdr_prepare.py in scripts_dir
+ - Python 3, fastp, flock, and sdr_prepare.py in scripts_dir
  - seqkit v2.3.1+ (https://bioinf.shenwei.me/seqkit/)
  - Jellyfish v2.3.1+ (https://github.com/gmarcais/jellyfish)
  - pigz v2.8+ (https://zlib.net/pigz/)
@@ -149,6 +152,7 @@ for arg in "${@:3}"; do
 done
 [[ -z "$scripts_var" ]] || scripts_dir="$scripts_var"
 shared_out="$(realpath -m "$main_outdir/prepared/ygs")" || exit 1
+shared_trim="$(realpath -m "$main_outdir/prepared/trimmed")" || exit 1
 
 # Download YGS.pl to scripts_dir (if needed), then resolve its absolute path
 if [[ ! -s "$scripts_dir/$ygs_pl" ]]; then
@@ -165,11 +169,60 @@ os_base="os_k$k" # basename for opposite sex outputs
 ss_base="ss_k$k" # basename for same sex outputs
 out_final="${g_win_base}_${os_base}_${ss_base}.final_result" # final run output
 
-# Verify input files: os/ss.txt lists of reads
-if ! [[ -s "$ygs_out/$os_reads_file" && -s "$ygs_out/$ss_reads_file" ]]; then
-  echo "Error: missing or empty YGS read lists in $ygs_out" >&2
-  exit 1
-fi
+# Prepare the same trimmed pairs as depth, using the same policy, keys and locks.
+for reads_type in os ss; do
+  pair_manifest="$ygs_out/$reads_type.read_pairs.tsv"
+  if [[ ! -s "$pair_manifest" ]]; then
+    echo "Error: missing $pair_manifest; regenerate manifests with sdr_prepare.py." >&2
+    exit 1
+  fi
+  (
+    trimmed_list="$(mktemp "$ygs_out/.$reads_type.trimmed.XXXXXX")" || exit 1
+    trap 'rm -f -- "$trimmed_list"' EXIT
+    while IFS=$'\t' read -r _sample _read_sex _library _pair_id R1 R2 model; do
+      [[ -r "$R1" && -r "$R2" ]] || { echo 'Error: unreadable read pair.' >&2; exit 1; }
+      case "${model,,}" in
+        *nextseq*|*novaseq*) poly_g_args=(--trim_poly_g --poly_g_min_len 8) ;;
+        *hiseq*|*miseq*) poly_g_args=(--disable_trim_poly_g) ;;
+        *) poly_g_args=() ;;
+      esac
+      trim_policy="fastp:detect_adapter_for_pe:poly_g=${poly_g_args[*]:-auto}"
+      trim_id="$(python3 "$scripts_dir/sdr_prepare.py" --read-key \
+        "$trim_policy" "$R1" "$R2")" || exit 1
+      trim_dir="$shared_trim/$trim_id"
+      mkdir -p "$trim_dir" || exit 1
+      trim_R1="$trim_dir/R1.fastq.gz"
+      trim_R2="$trim_dir/R2.fastq.gz"
+      (
+        flock -x 9 || exit 1
+        if [[ ! -f "$trim_dir/complete" || ! -s "$trim_R1" || ! -s "$trim_R2" ]]; then
+          trim_work="$(mktemp -d "$trim_dir/.tmp.XXXXXX")" || exit 1
+          trap 'rm -rf -- "$trim_work"' EXIT
+          conda activate fastp || exit 1
+          set -x
+          fastp --in1 "$R1" --in2 "$R2" \
+            --out1 "$trim_work/R1.fastq.gz" --out2 "$trim_work/R2.fastq.gz" \
+            --detect_adapter_for_pe \
+            "${poly_g_args[@]}" \
+            --thread "$nthrd" \
+            --html "$trim_work/fastp.html" \
+            --json "$trim_work/fastp.json" \
+            || exit 1
+          { set +x; } 2>/dev/null
+          [[ -s "$trim_work/R1.fastq.gz" && -s "$trim_work/R2.fastq.gz" ]] || exit 1
+          rm -f "$trim_dir/complete" || exit 1
+          mv "$trim_work/"* "$trim_dir/" || exit 1
+          touch "$trim_dir/complete" || exit 1
+        else
+          echo "Using prepared trimmed reads: $trim_dir"
+        fi
+      ) 9>"$trim_dir/.lock" || exit 1
+      printf '%s\n' "$trim_R1" "$trim_R2" >> "$trimmed_list" || exit 1
+    done < <(tail -n +2 "$pair_manifest")
+    [[ -s "$trimmed_list" ]] || { echo "Error: no read pairs in $pair_manifest" >&2; exit 1; }
+    mv "$trimmed_list" "$ygs_out/$reads_type.trimmed.txt" || exit 1
+  ) || exit 1
+done
 
 if [[ "$prepare_only" != true ]]; then
   echo "Step 1: Slice genome into windows for YGS (Barrera-Redondo et al. 2025, p. 2138)"
@@ -208,13 +261,14 @@ for reads_type in os ss; do
   echo "...$type_str sex reads (w.r.t. assembly sample)"
   base="${reads_type}_k$k"
   # Import read list into array
-  mapfile -t reads < "$ygs_out/$reads_type.txt"
+  mapfile -t reads < "$ygs_out/$reads_type.trimmed.txt"
   # Counts are shared by read pool; frequency-filtered traces remain distinct
   pool_id="$(python3 "$scripts_dir/sdr_prepare.py" --read-key \
-    "jellyfish-v1:k=$k:canonical:qstart=33:qmin=20" \
-    --list "$ygs_out/$reads_type.txt")" || exit 1
-  if [[ -s "$ygs_out/$reads_type.prepared_id" && -s "$ygs_out/$out_final" && \
-        "$(cat "$ygs_out/$reads_type.prepared_id")" != "$pool_id" ]]; then
+    "jellyfish-trimmed-v1:k=$k:canonical:qstart=33:qmin=20" \
+    --list "$ygs_out/$reads_type.trimmed.txt")" || exit 1
+  if [[ -s "$ygs_out/$out_final" ]] &&
+     { [[ ! -s "$ygs_out/$reads_type.prepared_id" ]] ||
+       [[ "$(cat "$ygs_out/$reads_type.prepared_id")" != "$pool_id" ]]; }; then
     echo "Error: YGS reads/settings changed; move $ygs_out before rerunning." >&2
     exit 1
   fi

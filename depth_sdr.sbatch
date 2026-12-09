@@ -338,9 +338,10 @@ if [[ "$depth_complete" == true ]]; then # skip if final outputs exist
 else
   conda activate mosdepth
   mkdir -p "$depth_out/mosdepth"
-  # Can also use -i to select only opaired reads by bit FLAG
+  # -i 2 selects only properly paired reads by bit FLAG
+  # --fast-mode skips overlapping mate correction and ignores CIGAR operations
   set -x
-  mosdepth --threads "$nthrd" --by 10000 --fast-mode --mapq 30 --no-per-base \
+  mosdepth --threads "$nthrd" --by 10000 -i 2 --mapq 30 --no-per-base \
     "$mosdepth_prefix" "$indiv_bam" \
     || exit 1
   { set +x; } 2>/dev/null
