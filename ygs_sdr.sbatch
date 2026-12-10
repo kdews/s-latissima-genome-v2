@@ -281,7 +281,7 @@ for reads_type in os ss; do
       trap 'rm -rf -- "$count_work"' EXIT
       printf 'pigz -dc %q\n' "${reads[@]}" > "$count_work/generators.txt" || exit 1
       set -x
-      jellyfish count -t "$count_threads" -m "$k" -s 10G -C --quality-start=33 \
+      jellyfish count -t "$count_threads" -m "$k" -s 1G -C --quality-start=33 \
         --min-quality=20 -g "$count_work/generators.txt" -G "$n_g" \
         -o "$count_work/reads.jf" || exit 1
       { set +x; } 2>/dev/null
@@ -326,7 +326,8 @@ for reads_type in os ss; do
   echo
 done
 conda deactivate
-[[ "$prepare_only" != true ]] || exit 0
+# End of prepare mode
+[[ "$prepare_only" != true ]] || { date +"$date_fmt"; exit 0; }
 echo
 
 echo "Step 3: Run YGS.pl"
@@ -378,5 +379,4 @@ grep -v '^$' "$out_final" | grep -vP '^>|^GI' | sed 's/^/  /'
 
 # Print date and time
 echo
-date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"

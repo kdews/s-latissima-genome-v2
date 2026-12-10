@@ -272,7 +272,10 @@ for ($i = 0 ; ($i < $fasta_size - ($kmer_size-1) ) ; $i++){
 			if ($seq_or lt $seq_rc){$s15bin = $seq_or}
 			else{$s15bin = $seq_rc};
 			$s15bin =~ s/A/00/g ; $s15bin =~ s/T/11/g ; $s15bin =~ s/G/10/g ; $s15bin =~ s/C/01/g ;
-			$s15dec = oct("0b" . $s15bin);
+			{
+    			no warnings 'portable';
+    			$s15dec = oct("0b" . $s15bin);
+			}
 
             if ($mode ne "final_run" ){                             #final_run is the slowest mode. this avoids checking all mode options  , for each kmer
 
@@ -387,7 +390,10 @@ while (<DTF>) {
 			if ($seq_or lt $seq_rc){$s15bin = $seq_or}
 			else{$s15bin = $seq_rc};
 			$s15bin =~ s/A/00/g ; $s15bin =~ s/T/11/g ; $s15bin =~ s/G/10/g ; $s15bin =~ s/C/01/g ;
-			$s15dec = oct("0b" . $s15bin); 
+			{
+				no warnings 'portable';
+				$s15dec = oct("0b" . $s15bin);
+			}
 #print "$s15dec   $seq_or   \n ";
 			if ( $vector_trace->bit_test($s15dec) ) {		#implements repetitive traces (those appearing more than once in the trace file. To avid spurious hits due to sequencing errors 
 				$vector_trace_rep->Bit_On($s15dec);
