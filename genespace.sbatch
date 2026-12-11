@@ -67,9 +67,9 @@ TMPDIR = $TMPDIR
 =========================================="
 
 # Print date and time
-echo
 date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"
+echo
 
 # Load conda
 module purge
@@ -100,5 +100,4 @@ set +x
 
 # Print date and time
 echo
-date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"

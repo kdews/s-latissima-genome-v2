@@ -248,6 +248,5 @@ done
 # echo
 
 # Print date and time
-date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"
 echo

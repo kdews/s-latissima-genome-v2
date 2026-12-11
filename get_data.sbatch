@@ -873,6 +873,4 @@ tree -n --charset=UTF-8 assemblies reads read_lists annotations
 
 # Print date and time
 echo
-date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"
-echo

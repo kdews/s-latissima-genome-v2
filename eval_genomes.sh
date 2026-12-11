@@ -48,9 +48,21 @@ elif (( $# < 2 )); then
   exit 1
 fi
 
-# Print date and time
+
 echo
-echo "=========================================="
+# Print Slurm job information
+if [[ -n "$SLURM_JOB_ID" ]]; then
+  echo "\
+==========================================
+SLURM_JOB_ID = $SLURM_JOB_ID
+SLURM_JOB_NODELIST = $SLURM_JOB_NODELIST
+TMPDIR = $TMPDIR
+=========================================="
+else
+  echo "=========================================="
+fi
+
+# Print date and time
 date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"
 echo

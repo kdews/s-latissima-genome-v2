@@ -100,9 +100,12 @@ submit_job "$scripts_dir/prog_cactus.sbatch" "$scripts_dir/$prog_seqFile"
 submit_job "$scripts_dir/hal_visualize.sbatch"
 
 # 3. Identify genome SDR
+# Runs:
+# - ygs_sdr.sbatch
+# - depth_sdr.sbatch
+# - sdr_plot.sbatch
 submit_job "$scripts_dir/sdr_id.sbatch" "$scripts_dir/$in_tsv"
 
 # Print date and time
 echo
-date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"

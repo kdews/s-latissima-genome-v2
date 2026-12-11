@@ -253,6 +253,5 @@ set +x
 # "--tree "$outdir/${seqFile_no_ext}_est-distances.nwk"
 
 # Print date and time
-date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
-date +"$date_fmt"
 echo
+date +"$date_fmt"

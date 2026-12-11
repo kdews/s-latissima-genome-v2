@@ -55,9 +55,9 @@ then
 fi
 
 # Print date and time
-echo
 date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"
+echo
 
 # Load conda
 cond="$HOME/.conda_for_sbatch.sh"
@@ -127,5 +127,4 @@ done
 
 # Print date and time
 echo
-date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"

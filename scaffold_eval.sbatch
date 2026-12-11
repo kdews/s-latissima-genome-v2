@@ -128,3 +128,7 @@ Rscript --version
 set -x
 Rscript "$rscript" "$in_tsv" "$scripts_dir"
 set +x
+
+# Print date and time
+echo
+date +"$date_fmt"

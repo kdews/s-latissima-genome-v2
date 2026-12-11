@@ -74,11 +74,10 @@ then
   exit 1
 fi
 
-
 # Print date and time
-echo
 date_fmt="%-I:%M:%S %p (%a %d %b %Y)" # date format
 date +"$date_fmt"
+echo
 
 # Load conda
 module purge

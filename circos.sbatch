@@ -112,3 +112,6 @@ done
 
 circos -conf "$out/circos.conf"
 
+# Print date and time
+echo
+date +"$date_fmt"
