@@ -31,18 +31,6 @@ import_gff3 <- function(label) {
     across(where(is.character), ~ str_replace(.x, '^"(.*)"$', "\\1")),
     across(where(is.factor), as.character))
 }
-# Plot bar graph of orthogroups
-plot_og <- function(position, ylab) {
-  ggplot(plot_df, aes(Orthogroup, fill = Category)) +
-    geom_bar(position = position) +
-    scale_fill_manual(values = cols, name = NULL) +
-    facet_grid(Label ~ Group, scales = "free_x", space = "free_x") +
-    guides(fill = guide_legend(ncol = 3)) +
-    labs(x = NULL, y = ylab) +
-    theme_pubr(legend = "bottom", base_size = 9) +
-    theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 6))
-}
-
 
 ## Input
 if (interactive()) {
@@ -72,16 +60,12 @@ labels <- read_lines(label_file) %>%
   str_remove("^\\d+:\\s*") %>%
   basename() %>%
   str_remove("\\.prot\\.faa$")
-
 # Import GFF3s as dataframes
 gffs <- labels %>%
   set_names() %>%
   map(import_gff3) %>%
   list_rbind(names_to = "Label") %>%
   mutate(.row = row_number())
-# gffs <- sapply(labels$Label, import_gff3, labels, simplify = F) %>%
-#   bind_rows(.id = "Label") %>%
-#   mutate(.feature_row = row_number())
 # Read NCBI products and collect distinct descriptions per locus tag
 ncbi_products <- readGFF(ncbi_gff, version = 3, columns = "type",
                          tags = c("locus_tag", "product")) %>%
@@ -107,6 +91,7 @@ gffs <- gffs %>%
   mutate(across(c(product, product_name, description, NCBI_Product),
                 ~ na_if(str_trim(.x), "")),
          Product = coalesce(product, product_name, description, NCBI_Product))
+
 # Standardize product-like fields and retain "Alias" column
 genes <- gffs %>% # protein products on "gene" rows
   filter(type == "gene") %>%
@@ -134,6 +119,8 @@ prod_df <- read_tsv(ortho_tsv, show_col_types = F) %>%
   # keep one isoform: EsV hit first, then any product, then longest
   arrange(!EsV, is.na(Product), desc(end - start)) %>%
   distinct(Label, gene_key, .keep_all = T) %>%
+  # Remove genomes with no protein product information
+  filter(!all(is.na(Product)), .by = Label) %>%
   mutate(Category = case_when(
     EsV & source %in% "manual" ~ "EsV-1-7 manual",
     EsV ~ "EsV-1-7",
@@ -158,15 +145,130 @@ manual_only <- prod_df %>%
               !any(Category == "EsV-1-7"), .by = Orthogroup) %>%
   filter(keep) %>%
   pull(Orthogroup)
-group_levels <- c("Only manual EsV-1-7", "Homology-based EsV-1-7 annotation")
+group_levels <- c("Only manual EsV-1-7", "Automated EsV-1-7 annotation")
 plot_df <- prod_df %>%
   mutate(Group = factor(if_else(Orthogroup %in% manual_only,
                                 group_levels[1], group_levels[2]), group_levels),
          Orthogroup = factor(Orthogroup, og_levels),
          Category = factor(Category, names(cols)))
-# Plot gene counts and gene proportion bar graphs
-p_count <- plot_og("stack", "Genes")
-p_prop <- plot_og("fill", "Proportion of genes")
+# Plot bar graph of orthogroups
+# Gene counts
+p_count <- ggplot(plot_df, aes(Orthogroup, fill = Category)) +
+  geom_bar(position = "stack") +
+  scale_fill_manual(values = cols, name = NULL) +
+  facet_grid(Label ~ Group, scales = "free_x", space = "free_x") +
+  guides(fill = guide_legend(ncol = 3)) +
+  labs(x = NULL, y = "Genes") +
+  theme_pubr(legend = "bottom", base_size = 9) +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 6))
+# Gene proportion
+p_prop <- ggplot(plot_df, aes(Orthogroup, fill = Category)) +
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = cols, name = NULL) +
+  facet_grid(Label ~ Group, scales = "free_x", space = "free_x") +
+  guides(fill = guide_legend(ncol = 3)) +
+  labs(x = NULL, y = "Proportion of genes") +
+  theme_pubr(legend = "bottom", base_size = 9) +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 6))
+
+ggplot(plot_df, aes(x = Label, fill = Category)) +
+  geom_bar(position = "stack") +
+  scale_fill_manual(values = cols, name = NULL) +
+  facet_wrap(~ Group, scales = "free_x", space = "free_x") +
+  guides(fill = guide_legend(ncol = 3)) +
+  labs(x = NULL, y = "Genes") +
+  theme_pubr(legend = "bottom", base_size = 9) +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 6))
+
+# Heatmap
+counts <- plot_df %>%
+  mutate(gene_key = coalesce(Gene_ID, sub("\\.\\d+$", "", ID))) %>%
+  group_by(Orthogroup, Label, gene_key) %>%
+  summarise(annot = any(EsV), .groups = "drop") %>%
+  count(Orthogroup, Label) %>%
+  complete(Orthogroup, Label = unique(plot_df$Label), fill = list(n = 0))
+# cluster orthogroups on log counts
+mat <- counts %>%
+  mutate(v = log2(n + 1)) %>%
+  select(Orthogroup, Label, v) %>%
+  pivot_wider(names_from = Label, values_from = v) %>%
+  tibble::column_to_rownames("Orthogroup") %>%
+  as.matrix()
+og_order <- rownames(mat)[hclust(dist(mat), method = "average")$order]
+p_heat <- counts %>%
+  mutate(Orthogroup = factor(Orthogroup, og_order)) %>%
+  ggplot(aes(Label, Orthogroup, fill = log2(n + 1))) +
+  geom_tile() +
+  geom_text(aes(label = n, color = log2(n + 1) > max(log2(n + 1)) / 2),
+            size = 2.5, show.legend = FALSE) +
+  scale_color_manual(values = c(`FALSE` = "white", `TRUE` = "black")) +
+  scale_fill_viridis_c(name = "log2(genes + 1)") +
+  labs(x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        panel.grid = element_blank())
+p_heat
+
+# one row per orthogroup x genome: gene count + proportion EsV-1-7 (manual or homology)
+summ <- plot_df %>%
+  group_by(Group, Orthogroup, Label) %>%
+  summarise(n = n(), prop_esv = mean(EsV), .groups = "drop")
+# order orthogroups by total gene count across genomes
+og_order <- summ %>%
+  group_by(Orthogroup) %>%
+  summarise(tot = sum(n)) %>%
+  arrange(desc(tot)) %>%
+  pull(Orthogroup)
+summ <- summ %>%
+  mutate(Orthogroup = factor(Orthogroup, levels = og_order))
+ggplot(summ, aes(Orthogroup, Label, fill = prop_esv)) +
+  geom_tile(color = "white", linewidth = 0.3) +
+  geom_text(aes(label = n), size = 1.8) +   # gene count
+  facet_grid(. ~ Group, scales = "free_x", space = "free_x") +
+  scale_fill_gradient(low = "grey85", high = "#08306B", limits = c(0, 1),
+                      name = "Proportion\nEsV-1-7") +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 5),
+        axis.title  = element_blank(),
+        strip.background = element_rect(fill = "grey95"))
+
+bubble_df <- plot_df %>%
+  summarise(
+    n_genes = n_distinct(gene_key),
+    n_esv = n_distinct(gene_key[EsV %in% TRUE]),
+    .by = c(Group, Orthogroup, Label)
+  ) %>%
+  mutate(
+    prop_esv = n_esv / n_genes,
+    Label = factor(Label, levels = rev(sort(unique(Label)))),
+    Group = factor(Group, levels = c(
+      "Only manual EsV-1-7",
+      "Automated EsV-1-7 annotation"
+    ))
+  )
+p_esv_bubbles <- ggplot(bubble_df, aes(Orthogroup, Label)) +
+  geom_point(
+    aes(size = n_genes, fill = prop_esv),
+    shape = 21, colour = "grey40", stroke = 0.2
+  ) +
+  facet_grid(~ Group, scales = "free_x", space = "free_x") +
+  scale_size_area(
+    name = "Total genes", max_size = 8,
+    breaks = c(1, 5, 10, 25, 50)
+  ) +
+  scale_fill_gradient(
+    name = "EsV-1-7 proportion",
+    low = "grey95", high = "#007FAE",
+    limits = c(0, 1), labels = scales::label_percent()
+  ) +
+  labs(x = "Orthogroup", y = NULL) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5),
+    panel.grid.minor = element_blank()
+  )
+p_esv_bubbles
+
 # Save plots
 if (interactive()) {
   print(p_count)
